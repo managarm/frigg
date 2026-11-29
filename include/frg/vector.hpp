@@ -5,6 +5,7 @@
 #include <stddef.h>
 
 #include <frg/macros.hpp>
+#include <frg/safe_int.hpp>
 
 namespace frg FRG_VISIBILITY {
 
@@ -209,8 +210,12 @@ void vector<T, Allocator>::_ensure_capacity(size_t capacity) {
 	if(capacity <= _capacity)
 		return;
 
-	size_t new_capacity = capacity * 2;
-	T *new_array = (T *)_allocator.allocate(sizeof(T) * new_capacity);
+	size_t new_capacity;
+	size_t new_bytes;
+	if(!(safe_int<size_t>{capacity} * 2).into(new_capacity)
+			|| !(safe_int<size_t>{new_capacity} * sizeof(T)).into(new_bytes))
+		FRG_ASSERT(!"vector capacity overflows size_t");
+	T *new_array = (T *)_allocator.allocate(new_bytes);
 	for(size_t i = 0; i < _size; i++)
 		new (&new_array[i]) T(std::move(_elements[i]));
 

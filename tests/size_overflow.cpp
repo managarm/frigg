@@ -2,10 +2,22 @@
 
 #include <frg/allocation.hpp>
 #include <frg/std_compat.hpp>
+#include <frg/vector.hpp>
 
 #include <gtest/gtest.h>
 
 TEST(size_overflow, construct_n) {
 	frg::stl_allocator allocator;
 	EXPECT_DEATH((void)frg::construct_n<uint64_t>(allocator, SIZE_MAX / 4), "overflows");
+}
+
+TEST(size_overflow, vector) {
+	EXPECT_DEATH(({
+		frg::vector<char, frg::stl_allocator> v;
+		v.resize(SIZE_MAX / 2 + 1);
+	}), "overflows");
+	EXPECT_DEATH(({
+		frg::vector<uint64_t, frg::stl_allocator> v;
+		v.resize(SIZE_MAX / 8);
+	}), "overflows");
 }
