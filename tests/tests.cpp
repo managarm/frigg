@@ -53,6 +53,23 @@ TEST(strings, compare_method_comparison) {
 	EXPECT_EQ(s1.compare(s4), 0);
 }
 
+TEST(strings, wide_string_terminator) {
+	frg::basic_string<wchar_t, frg::stl_allocator> s1 { L"abc" };
+	EXPECT_EQ(s1.data()[3], L'\0');
+
+	s1 += L'd';
+	EXPECT_EQ(s1.data()[4], L'\0');
+
+	s1 += frg::basic_string_view<wchar_t>{L"ef", 2};
+	EXPECT_EQ(s1.data()[6], L'\0');
+
+	s1.resize(8);
+	EXPECT_EQ(s1.data()[8], L'\0');
+
+	frg::basic_string<wchar_t, frg::stl_allocator> s2 { s1 };
+	EXPECT_EQ(s2.data()[8], L'\0');
+}
+
 TEST(strings, generic_string_compare) {
 	EXPECT_EQ(frg::generic_strcmp("abc", "abc"), 0);
 
