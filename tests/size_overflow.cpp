@@ -4,6 +4,7 @@
 #include <frg/dyn_array.hpp>
 #include <frg/small_vector.hpp>
 #include <frg/std_compat.hpp>
+#include <frg/string.hpp>
 #include <frg/vector.hpp>
 
 #include <gtest/gtest.h>
@@ -37,4 +38,24 @@ TEST(size_overflow, small_vector) {
 
 TEST(size_overflow, dyn_array) {
 	EXPECT_DEATH((frg::dyn_array<uint64_t, frg::stl_allocator>{SIZE_MAX / 4}), "overflows");
+}
+
+TEST(size_overflow, string) {
+	using string = frg::string<frg::stl_allocator>;
+	using wstring = frg::basic_string<wchar_t, frg::stl_allocator>;
+
+	EXPECT_DEATH((string{SIZE_MAX, 'a'}), "overflows");
+	EXPECT_DEATH((wstring{SIZE_MAX / sizeof(wchar_t), L'a'}), "overflows");
+	EXPECT_DEATH(({
+		string s{"abc"};
+		s.resize(SIZE_MAX);
+	}), "overflows");
+	EXPECT_DEATH(({
+		string s{"abc"};
+		s += frg::string_view{s.data(), SIZE_MAX - 1};
+	}), "overflows");
+	EXPECT_DEATH(({
+		string s{"abc"};
+		(void)(s + frg::string_view{s.data(), SIZE_MAX - 1});
+	}), "overflows");
 }
