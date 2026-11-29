@@ -1,6 +1,7 @@
 #include <stdint.h>
 
 #include <frg/allocation.hpp>
+#include <frg/small_vector.hpp>
 #include <frg/std_compat.hpp>
 #include <frg/vector.hpp>
 
@@ -18,6 +19,17 @@ TEST(size_overflow, vector) {
 	}), "overflows");
 	EXPECT_DEATH(({
 		frg::vector<uint64_t, frg::stl_allocator> v;
+		v.resize(SIZE_MAX / 8);
+	}), "overflows");
+}
+
+TEST(size_overflow, small_vector) {
+	EXPECT_DEATH(({
+		frg::small_vector<char, 4, frg::stl_allocator> v;
+		v.resize(SIZE_MAX / 2 + 1);
+	}), "overflows");
+	EXPECT_DEATH(({
+		frg::small_vector<uint64_t, 4, frg::stl_allocator> v;
 		v.resize(SIZE_MAX / 8);
 	}), "overflows");
 }

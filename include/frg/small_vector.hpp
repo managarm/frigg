@@ -6,6 +6,7 @@
 #include <frg/array.hpp>
 #include <frg/eternal.hpp>
 #include <frg/macros.hpp>
+#include <frg/safe_int.hpp>
 
 namespace frg FRG_VISIBILITY {
 
@@ -326,8 +327,12 @@ private:
 			return;
 
 		auto container = _get_container();
-		size_t new_capacity = capacity * 2;
-		T *new_array = (T *)_allocator.allocate(sizeof(T) * new_capacity);
+		size_t new_capacity;
+		size_t new_bytes;
+		if(!(safe_int<size_t>{capacity} * 2).into(new_capacity)
+				|| !(safe_int<size_t>{new_capacity} * sizeof(T)).into(new_bytes))
+			FRG_ASSERT(!"small_vector capacity overflows size_t");
+		T *new_array = (T *)_allocator.allocate(new_bytes);
 		for(size_t i = 0; i < _size; i++)
 			new (&new_array[i]) T(std::move(container[i]));
 
