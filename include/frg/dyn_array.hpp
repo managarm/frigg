@@ -4,6 +4,7 @@
 #include <stddef.h>
 
 #include <frg/macros.hpp>
+#include <frg/safe_int.hpp>
 
 namespace frg FRG_VISIBILITY {
 
@@ -27,7 +28,10 @@ public:
 
 	dyn_array(size_t size, Allocator allocator = Allocator{})
 	: allocator_{std::move(allocator)}, size_{size} {
-		elements_ = reinterpret_cast<T *>(allocator_.allocate(sizeof(T) * size_));
+		size_t bytes;
+		if(!(safe_int<size_t>{size_} * sizeof(T)).into(bytes))
+			FRG_ASSERT(!"dyn_array size overflows size_t");
+		elements_ = reinterpret_cast<T *>(allocator_.allocate(bytes));
 		for (size_t i = 0; i < size_; i++)
 			new (&elements_[i]) T{};
 	}
