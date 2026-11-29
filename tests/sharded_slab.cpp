@@ -165,6 +165,20 @@ TEST(sharded_slab, overaligned_unsupported) {
 	EXPECT_EQ(pool.allocate(128, pool_type::chunk_boundary), nullptr);
 }
 
+// Sizes close to SIZE_MAX fail instead of wrapping around to a small mapping.
+TEST(sharded_slab, size_overflow) {
+	domain_type dom;
+	pool_type pool{&dom};
+	EXPECT_EQ(pool.allocate(SIZE_MAX - 100), nullptr);
+	EXPECT_EQ(pool.allocate(SIZE_MAX - pool_type::page_size - 100), nullptr);
+
+	fallback_domain_type fallback_dom;
+	fallback_pool_type fallback_pool{&fallback_dom};
+	size_t boundary = fallback_pool_type::chunk_boundary;
+	EXPECT_EQ(fallback_pool.allocate(SIZE_MAX - boundary - 100), nullptr);
+	EXPECT_EQ(fallback_pool.allocate(SIZE_MAX - boundary - 100, boundary), nullptr);
+}
+
 // Allocate enough objects to exhaust one chunk.
 TEST(sharded_slab, exhaust_chunk) {
 	constexpr size_t count = 20000;

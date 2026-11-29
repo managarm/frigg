@@ -5,6 +5,7 @@
 #include <utility>
 
 #include <frg/macros.hpp>
+#include <frg/safe_int.hpp>
 
 #include <stddef.h>
 
@@ -17,7 +18,10 @@ T *construct(Allocator &allocator, Args &&... args) {
 }
 template<typename T, typename Allocator, typename... Args>
 T *construct_n(Allocator &allocator, size_t n, Args &&... args) {
-	T *pointer = (T *)allocator.allocate(sizeof(T) * n);
+	size_t bytes;
+	if(!(safe_int<size_t>{n} * sizeof(T)).into(bytes))
+		FRG_ASSERT(!"construct_n() size overflows size_t");
+	T *pointer = (T *)allocator.allocate(bytes);
 	for(size_t i = 0; i < n; i++)
 		new(&pointer[i]) T(std::forward<Args>(args)...);
 	return pointer;

@@ -5,6 +5,7 @@
 #include <frg/hash.hpp>
 #include <frg/macros.hpp>
 #include <frg/optional.hpp>
+#include <frg/safe_int.hpp>
 #include <frg/utility.hpp>
 #include <frg/string_stub.hpp>
 
@@ -183,6 +184,14 @@ class basic_string {
 private:
 	static constexpr const Char empty_string[] = {0};
 
+	// Size of a buffer that holds length characters plus the terminator.
+	static size_t _buffer_bytes(safe_int<size_t> length) {
+		size_t bytes;
+		if(!((length + 1) * sizeof(Char)).into(bytes))
+			FRG_ASSERT(!"string length overflows size_t");
+		return bytes;
+	}
+
 public:
 	typedef Char CharType;
 	using value_type = Char;
@@ -200,7 +209,7 @@ public:
 	basic_string(const Char *c_string, Allocator allocator = Allocator())
 	: _allocator{std::move(allocator)} {
 		_length = generic_strlen(c_string);
-		_buffer = (Char *)_allocator.allocate(sizeof(Char) * _length + 1);
+		_buffer = (Char *)_allocator.allocate(_buffer_bytes(_length));
 		memcpy(_buffer, c_string, sizeof(Char) * _length);
 		_buffer[_length] = 0;
 	}
@@ -211,7 +220,7 @@ public:
 
 	basic_string(const Char *buffer, size_t size, Allocator allocator = Allocator())
 	: _allocator{std::move(allocator)}, _length{size} {
-		_buffer = (Char *)_allocator.allocate(sizeof(Char) * _length + 1);
+		_buffer = (Char *)_allocator.allocate(_buffer_bytes(_length));
 		memcpy(_buffer, buffer, sizeof(Char) * _length);
 		_buffer[_length] = 0;
 	}
@@ -222,7 +231,7 @@ public:
 
 	explicit basic_string(const basic_string_view<Char> &view, Allocator allocator = Allocator())
 	: _allocator{std::move(allocator)}, _length{view.size()} {
-		_buffer = (Char *)_allocator.allocate(sizeof(Char) * _length + 1);
+		_buffer = (Char *)_allocator.allocate(_buffer_bytes(_length));
 		memcpy(_buffer, view.data(), sizeof(Char) * _length);
 		_buffer[_length] = 0;
 	}
@@ -233,7 +242,7 @@ public:
 
 	basic_string(size_t size, Char c = 0, Allocator allocator = Allocator())
 	: _allocator{std::move(allocator)}, _length{size} {
-		_buffer = (Char *)_allocator.allocate(sizeof(Char) * _length + 1);
+		_buffer = (Char *)_allocator.allocate(_buffer_bytes(_length));
 		for(size_t i = 0; i < size; i++)
 			_buffer[i] = c;
 		_buffer[_length] = 0;
@@ -241,7 +250,7 @@ public:
 
 	basic_string(const basic_string &other)
 	: _allocator{other._allocator}, _length{other._length} {
-		_buffer = (Char *)_allocator.allocate(sizeof(Char) * _length + 1);
+		_buffer = (Char *)_allocator.allocate(_buffer_bytes(_length));
 		memcpy(_buffer, other._buffer, sizeof(Char) * _length);
 		_buffer[_length] = 0;
 	}
@@ -264,7 +273,7 @@ public:
 		if(copy_length > new_length)
 			copy_length = new_length;
 
-		Char *new_buffer = (Char *)_allocator.allocate(sizeof(Char) * new_length + 1);
+		Char *new_buffer = (Char *)_allocator.allocate(_buffer_bytes(new_length));
 		memcpy(new_buffer, _buffer, sizeof(Char) * copy_length);
 		new_buffer[new_length] = 0;
 
@@ -279,7 +288,9 @@ public:
 
 	// TODO: Better: Return expression template?
 	basic_string operator+ (const basic_string_view<Char> &other) {
-		size_t new_length = _length + other.size();
+		size_t new_length;
+		if(!(safe_int<size_t>{_length} + other.size()).into(new_length))
+			FRG_ASSERT(!"string length overflows size_t");
 		basic_string result(new_length, Char{}, _allocator);
 		memcpy(result.data(), _buffer, sizeof(Char) * _length);
 		memcpy(result.data() + _length, other.data(), sizeof(Char) * other.size());
@@ -300,8 +311,10 @@ public:
 	}
 
 	basic_string &operator+= (const basic_string_view<Char> &other) {
-		size_t new_length = _length + other.size();
-		Char *new_buffer = (Char *)_allocator.allocate(sizeof(Char) * new_length + 1);
+		size_t new_length;
+		if(!(safe_int<size_t>{_length} + other.size()).into(new_length))
+			FRG_ASSERT(!"string length overflows size_t");
+		Char *new_buffer = (Char *)_allocator.allocate(_buffer_bytes(new_length));
 		memcpy(new_buffer, _buffer, sizeof(Char) * _length);
 		memcpy(new_buffer + _length, other.data(), sizeof(Char) * other.size());
 		new_buffer[new_length] = 0;
@@ -319,7 +332,7 @@ public:
 
 	basic_string &operator+= (Char c) {
 		/* TODO: SUPER INEFFICIENT should be done with a _capacity variable */
-		Char *new_buffer = (Char *)_allocator.allocate(sizeof(Char) * _length + 2);
+		Char *new_buffer = (Char *)_allocator.allocate(_buffer_bytes(safe_int<size_t>{_length} + 1));
 		memcpy(new_buffer, _buffer, sizeof(Char) * _length);
 		new_buffer[_length] = c;
 		new_buffer[_length + 1] = 0;
