@@ -483,14 +483,19 @@ private:
 	// Map a region that contains an address aligned to the given alignment.
 	frg::expected<error, aligned_mapping> map_aligned(size_t size, size_t alignment) {
 		if constexpr (aligned_map_policy<P>) {
-			size_t extent_size = (size + page_size - 1) & ~(page_size - 1);
+			size_t extent_size;
+			if (!((safe_int<size_t>{size} + (page_size - 1)) & ~(page_size - 1)).into(extent_size))
+				return error::allocation_failed;
 			void *extent_ptr = policy_.map(extent_size, alignment);
 			if (!extent_ptr)
 				return error::allocation_failed;
 			return aligned_mapping{extent_ptr, extent_size, reinterpret_cast<uintptr_t>(extent_ptr)};
 		} else {
 			// There is no aligned map() function, so we need to overallocate.
-			size_t extent_size = (size + alignment - 1 + page_size - 1) & ~(page_size - 1);
+			size_t extent_size;
+			if (!((safe_int<size_t>{size} + (alignment - 1) + (page_size - 1)) & ~(page_size - 1))
+					.into(extent_size))
+				return error::allocation_failed;
 			void *extent_ptr = policy_.map(extent_size);
 			if (!extent_ptr)
 				return error::allocation_failed;
@@ -789,7 +794,10 @@ private:
 		size_t object_alignment = (alignment < page_size) ? page_size : alignment;
 		size_t first_offset = (sizeof(chunk_header) + object_alignment - 1) & ~(object_alignment - 1);
 
-		auto mapping = FRG_TRY(map_aligned(first_offset + size, chunk_boundary));
+		size_t mapping_size;
+		if (!checked_add(first_offset, size, mapping_size))
+			return error::allocation_failed;
+		auto mapping = FRG_TRY(map_aligned(mapping_size, chunk_boundary));
 		auto chunk = reinterpret_cast<chunk_header *>(mapping.address);
 
 		if constexpr (slab::has_poisoning_support<P>) {
