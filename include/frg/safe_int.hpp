@@ -1,8 +1,11 @@
 #pragma once
 
 #include <concepts>
-#include <expected>
 #include <type_traits>
+#include <version>
+#ifdef __cpp_lib_expected
+#include <expected>
+#endif
 
 #include <frg/macros.hpp>
 
@@ -44,6 +47,7 @@ public:
 		return valid_;
 	}
 
+#ifdef __cpp_lib_expected
 	std::expected<T, bad_safe_int> expected() const {
 		return or_unexpected(bad_safe_int{});
 	}
@@ -54,6 +58,7 @@ public:
 			return std::unexpected{error};
 		return val_;
 	}
+#endif
 
 	[[nodiscard]] bool into(T &result) const {
 		if (!valid_)
