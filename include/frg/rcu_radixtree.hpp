@@ -7,6 +7,7 @@
 #include <frg/allocation.hpp>
 #include <frg/eternal.hpp>
 #include <frg/macros.hpp>
+#include <frg/optional.hpp>
 #include <frg/tuple.hpp>
 #include <frg/rcu.hpp>
 
@@ -50,6 +51,97 @@ private:
 	};
 
 public:
+	// Holds nodes for insertions that must not allocate (e.g., because they run under a lock).
+	// An insertion takes at most one last-level node and one inner node.
+	struct magazine {
+		friend struct rcu_radixtree;
+
+		explicit magazine(Allocator allocator = Allocator())
+		: allocator_{std::move(allocator)} { }
+
+		magazine(const magazine &) = delete;
+
+		~magazine() {
+			while(leaves_) {
+				auto b = leaves_;
+				leaves_ = b->next;
+				allocator_.deallocate(b, sizeof(entry_node));
+			}
+			while(inner_) {
+				auto b = inner_;
+				inner_ = b->next;
+				allocator_.deallocate(b, sizeof(link_node));
+			}
+		}
+
+		magazine &operator= (const magazine &) = delete;
+
+		// Number of last-level nodes that the magazine holds.
+		size_t num_leaves() const {
+			return num_leaves_;
+		}
+
+		// Number of inner nodes that the magazine holds.
+		size_t num_inner() const {
+			return num_inner_;
+		}
+
+		// Allocates nodes until the magazine holds at least the given numbers of them.
+		void reserve(size_t leaves, size_t inner) {
+			while(num_leaves_ < leaves) {
+				leaves_ = new (allocator_.allocate(sizeof(entry_node))) block{leaves_};
+				num_leaves_++;
+			}
+			while(num_inner_ < inner) {
+				inner_ = new (allocator_.allocate(sizeof(link_node))) block{inner_};
+				num_inner_++;
+			}
+		}
+
+		// Allocates the nodes that the last failed insertion was missing.
+		void refill() {
+			reserve(std::exchange(wanted_leaves_, 0), std::exchange(wanted_inner_, 0));
+		}
+
+	private:
+		// Nodes are held as raw memory. They are constructed when an insertion takes them.
+		struct block {
+			block *next;
+		};
+
+		// Returns true if the magazine holds the given numbers of nodes.
+		// Otherwise, refill() allocates the missing ones.
+		bool require_(size_t leaves, size_t inner) {
+			if(num_leaves_ >= leaves && num_inner_ >= inner)
+				return true;
+			wanted_leaves_ = leaves;
+			wanted_inner_ = inner;
+			return false;
+		}
+
+		entry_node *take_leaf_() {
+			auto b = leaves_;
+			leaves_ = b->next;
+			num_leaves_--;
+			return new (b) entry_node();
+		}
+
+		link_node *take_inner_() {
+			auto b = inner_;
+			inner_ = b->next;
+			num_inner_--;
+			return new (b) link_node();
+		}
+
+		Allocator allocator_;
+		block *leaves_ = nullptr;
+		block *inner_ = nullptr;
+		size_t num_leaves_ = 0;
+		size_t num_inner_ = 0;
+		size_t wanted_leaves_ = 0;
+		size_t wanted_inner_ = 0;
+	};
+
 	constexpr rcu_radixtree(Allocator allocator = Allocator())
 	: _allocator{std::move(allocator)}, _root{nullptr} {}
 
@@ -86,7 +178,7 @@ public:
 					}
 				}
 
-				// When this link_node is a leaf, delete it.
+				// When this link_node has no children left, delete it.
 				if(!tn) {
 					tn = cn->parent;
 					cn->retire({_allocator});
@@ -122,6 +214,71 @@ public:
 
 	template<typename... Args>
 	tuple<T *, bool> find_or_insert(uint64_t k, Args &&... args) {
+		magazine m{_allocator};
+		auto n = realize_leaf_(m, k);
+		while(!n) {
+			m.refill();
+			n = realize_leaf_(m, k);
+		}
+		return emplace_entry_(n, k, std::forward<Args>(args)...);
+	}
+
+	// Like find_or_insert() above but takes nodes from the magazine instead of allocating them.
+	// Returns null_opt (leaving the tree unchanged) if the magazine lacks nodes; see magazine::refill().
+	template<typename... Args>
+	optional<tuple<T *, bool>> find_or_insert(magazine &m, uint64_t k, Args &&... args) {
+		auto n = realize_leaf_(m, k);
+		if(!n)
+			return null_opt;
+		return emplace_entry_(n, k, std::forward<Args>(args)...);
+	}
+
+	template<typename... Args>
+	T *insert(uint64_t k, Args &&... args) {
+		auto ins = find_or_insert(k, std::forward<Args>(args)...);
+		FRG_ASSERT(ins.template get<1>());
+		return ins.template get<0>();
+	}
+
+	// Like insert() above but takes nodes from the magazine instead of allocating them.
+	// Returns null (leaving the tree unchanged) if the magazine lacks nodes; see magazine::refill().
+	template<typename... Args>
+	T *insert(magazine &m, uint64_t k, Args &&... args) {
+		auto ins = find_or_insert(m, k, std::forward<Args>(args)...);
+		if(!ins)
+			return nullptr;
+		FRG_ASSERT(ins->template get<1>());
+		return ins->template get<0>();
+	}
+
+	// Makes sure that the leaf (last-level node) covering k exists, so insertions of k do not need nodes.
+	// This remains true until the tree is destroyed since last-level nodes are never removed.
+	// Returns false (leaving the tree unchanged) if the magazine lacks nodes; see magazine::refill().
+	bool ensure_leaf(magazine &m, uint64_t k) {
+		return realize_leaf_(m, k);
+	}
+
+	// Returns true if the leaf covering k exists, i.e., insertions of k do not need nodes.
+	// Like find(), this is RCU-safe.
+	bool has_leaf(uint64_t k) {
+		auto n = _root.load(std::memory_order_acquire);
+		while(true) {
+			if(!n)
+				return false;
+			if(pfx_of(k, n->depth) != n->prefix)
+				return false;
+			if(n->depth == ll)
+				return true;
+
+			auto cn = static_cast<link_node *>(n);
+			n = cn->links[idx_of(k, n->depth)].load(std::memory_order_acquire);
+		}
+	}
+
+private:
+	// Returns the last-level node that covers k. If the node does not exist yet, it is created
+	// from the nodes of the magazine; returns null (leaving the tree unchanged) if those are missing.
+	entry_node *realize_leaf_(magazine &m, uint64_t k) {
 		// p will be the node that we insert into.
 		link_node *p = nullptr;
 		node *s = _root.load(std::memory_order_acquire);
@@ -129,13 +286,13 @@ public:
 			// First case: We insert a last-level node into an inner node.
 			if(!s) {
 //				std::cout << "Case 1" << std::endl;
-				auto n = construct<entry_node>(_allocator);
+				if(!m.require_(1, 0))
+					return nullptr;
+				auto n = m.take_leaf_();
 				n->prefix = pfx_of(k, ll);
 				n->depth = ll;
 				n->parent = p;
-				n->mask.store(uint16_t(1) << idx_of(k, ll), std::memory_order_relaxed);
-
-				auto entry = new (n->entries[idx_of(k, ll)].buffer) T{std::forward<Args>(args)...};
+				n->mask.store(0, std::memory_order_relaxed);
 
 				if(p) {
 					auto cp = static_cast<link_node *>(p);
@@ -143,22 +300,22 @@ public:
 				}else{
 					_root.store(n, std::memory_order_release);
 				}
-				return {entry, true};
+				return n;
 			}
 
 			// Second case: We insert a new inner node and a last-level node.
 			// s is the sibling of the new last-level node.
 			if(pfx_of(k, s->depth) != s->prefix) {
 //				std::cout << "Case 2" << std::endl;
-				auto n = construct<entry_node>(_allocator);
-				auto r = construct<link_node>(_allocator);
+				if(!m.require_(1, 1))
+					return nullptr;
+				auto n = m.take_leaf_();
+				auto r = m.take_inner_();
 
 				n->prefix = pfx_of(k, ll);
 				n->depth = ll;
 				n->parent = r;
-				n->mask.store(uint16_t(1) << idx_of(k, ll), std::memory_order_relaxed);
-
-				auto entry = new (n->entries[idx_of(k, ll)].buffer) T{std::forward<Args>(args)...};
+				n->mask.store(0, std::memory_order_relaxed);
 
 				s->parent = r;
 
@@ -186,22 +343,14 @@ public:
 				}else{
 					_root.store(r, std::memory_order_release);
 				}
-				return {entry, true};
+				return n;
 			}
 
-			// Third case: We directly insert into a last-level node.
+			// Third case: The last-level node exists already.
 			auto idx = idx_of(k, s->depth);
 			if(s->depth == ll) {
 //				std::cout << "Case 3" << std::endl;
-				auto cs = static_cast<entry_node *>(s);
-				auto mask = cs->mask.load(std::memory_order_acquire);
-				if(mask & (uint16_t(1) << idx))
-					return {std::launder(reinterpret_cast<T *>(cs->entries[idx].buffer)), false};
-
-				auto entry = new (cs->entries[idx].buffer) T{std::forward<Args>(args)...};
-
-				cs->mask.store(mask | (uint16_t(1) << idx), std::memory_order_release);
-				return {entry, true};
+				return static_cast<entry_node *>(s);
 			}else{
 				auto cs = static_cast<link_node *>(s);
 				p = cs;
@@ -210,13 +359,21 @@ public:
 		}
 	}
 
+	// Returns the entry for k in the last-level node n. The entry is constructed if it does not exist yet.
 	template<typename... Args>
-	T *insert(uint64_t k, Args &&... args) {
-		auto ins = find_or_insert(k, std::forward<Args>(args)...);
-		FRG_ASSERT(ins.template get<1>());
-		return ins.template get<0>();
+	tuple<T *, bool> emplace_entry_(entry_node *n, uint64_t k, Args &&... args) {
+		auto idx = idx_of(k, ll);
+		auto mask = n->mask.load(std::memory_order_acquire);
+		if(mask & (uint16_t(1) << idx))
+			return {std::launder(reinterpret_cast<T *>(n->entries[idx].buffer)), false};
+
+		auto entry = new (n->entries[idx].buffer) T{std::forward<Args>(args)...};
+
+		n->mask.store(mask | (uint16_t(1) << idx), std::memory_order_release);
+		return {entry, true};
 	}
 
+public:
 	void erase(uint64_t k) {
 		auto n = _root.load(std::memory_order_acquire);
 		while(true) {
