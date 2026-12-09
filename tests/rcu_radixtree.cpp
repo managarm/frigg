@@ -179,3 +179,117 @@ TEST(rcu_radixtree, iteration_across_entry_nodes) {
 		keys.push_back(it.key());
 	EXPECT_EQ(keys, expected);
 }
+
+namespace {
+
+// Counts live allocations to check that magazines and trees free all of their nodes.
+struct counting_allocator {
+	void *allocate(size_t size) {
+		++live;
+		return operator new(size);
+	}
+
+	void deallocate(void *ptr, size_t size) {
+		--live;
+		operator delete(ptr, size);
+	}
+
+	static inline int live = 0;
+};
+
+using counting_tree_type = frg::rcu_radixtree<int, counting_allocator, fake_rcu_policy>;
+
+} // namespace
+
+TEST(rcu_radixtree, magazine_insert) {
+	tree_type tree;
+	tree_type::magazine magazine;
+
+	// The first insertion needs a last-level node.
+	EXPECT_FALSE(tree.find_or_insert(magazine, 1, 10));
+	EXPECT_EQ(tree.find(1), nullptr);
+	EXPECT_EQ(magazine.num_leaves(), 0u);
+	EXPECT_EQ(magazine.num_inner(), 0u);
+
+	magazine.refill();
+	EXPECT_EQ(magazine.num_leaves(), 1u);
+	EXPECT_EQ(magazine.num_inner(), 0u);
+
+	auto ins = tree.find_or_insert(magazine, 1, 10);
+	ASSERT_TRUE(ins);
+	EXPECT_TRUE(ins->get<1>());
+	EXPECT_EQ(*ins->get<0>(), 10);
+	EXPECT_EQ(magazine.num_leaves(), 0u);
+
+	// Keys of the same last-level node do not need nodes.
+	auto same = tree.insert(magazine, 2, 20);
+	ASSERT_NE(same, nullptr);
+	EXPECT_EQ(*same, 20);
+
+	// Existing entries are found without nodes.
+	auto existing = tree.find_or_insert(magazine, 1, 99);
+	ASSERT_TRUE(existing);
+	EXPECT_FALSE(existing->get<1>());
+	EXPECT_EQ(*existing->get<0>(), 10);
+}
+
+TEST(rcu_radixtree, magazine_insert_with_inner_node) {
+	tree_type tree;
+	tree_type::magazine magazine;
+
+	tree.insert(1, 10);
+
+	// A key outside of the existing last-level node needs a last-level node and an inner node.
+	magazine.reserve(1, 0);
+	EXPECT_EQ(tree.insert(magazine, 0x100, 20), nullptr);
+	EXPECT_EQ(tree.find(0x100), nullptr);
+	EXPECT_EQ(magazine.num_leaves(), 1u);
+
+	magazine.refill();
+	EXPECT_EQ(magazine.num_leaves(), 1u);
+	EXPECT_EQ(magazine.num_inner(), 1u);
+
+	auto p = tree.insert(magazine, 0x100, 20);
+	ASSERT_NE(p, nullptr);
+	EXPECT_EQ(*p, 20);
+	EXPECT_EQ(magazine.num_leaves(), 0u);
+	EXPECT_EQ(magazine.num_inner(), 0u);
+
+	ASSERT_NE(tree.find(1), nullptr);
+	EXPECT_EQ(*tree.find(1), 10);
+
+	// The new inner node has free slots, which only need a last-level node.
+	EXPECT_EQ(tree.insert(magazine, 0x200, 30), nullptr);
+	magazine.refill();
+	EXPECT_EQ(magazine.num_leaves(), 1u);
+	EXPECT_EQ(magazine.num_inner(), 0u);
+	ASSERT_NE(tree.insert(magazine, 0x200, 30), nullptr);
+}
+
+TEST(rcu_radixtree, magazine_frees_unused_nodes) {
+	ASSERT_EQ(counting_allocator::live, 0);
+	{
+		counting_tree_type tree;
+		counting_tree_type::magazine magazine;
+
+		magazine.reserve(3, 2);
+		EXPECT_EQ(magazine.num_leaves(), 3u);
+		EXPECT_EQ(magazine.num_inner(), 2u);
+		EXPECT_EQ(counting_allocator::live, 5);
+
+		// reserve() only tops up.
+		magazine.reserve(1, 1);
+		EXPECT_EQ(counting_allocator::live, 5);
+
+		ASSERT_NE(tree.insert(magazine, 1, 10), nullptr);
+		ASSERT_NE(tree.insert(magazine, 0x100, 20), nullptr);
+		EXPECT_EQ(magazine.num_leaves(), 1u);
+		EXPECT_EQ(magazine.num_inner(), 1u);
+		EXPECT_EQ(counting_allocator::live, 5);
+
+		// refill() does not allocate unless an insertion failed.
+		magazine.refill();
+		EXPECT_EQ(counting_allocator::live, 5);
+	}
+	EXPECT_EQ(counting_allocator::live, 0);
+}
