@@ -122,6 +122,20 @@ public:
 
 	template<typename... Args>
 	tuple<T *, bool> find_or_insert(uint64_t k, Args &&... args) {
+		auto n = realize_leaf_(k);
+		return emplace_entry_(n, k, std::forward<Args>(args)...);
+	}
+
+	template<typename... Args>
+	T *insert(uint64_t k, Args &&... args) {
+		auto ins = find_or_insert(k, std::forward<Args>(args)...);
+		FRG_ASSERT(ins.template get<1>());
+		return ins.template get<0>();
+	}
+
+private:
+	// Returns the last-level node that covers k. The node is created if it does not exist yet.
+	entry_node *realize_leaf_(uint64_t k) {
 		// p will be the node that we insert into.
 		link_node *p = nullptr;
 		node *s = _root.load(std::memory_order_acquire);
@@ -133,9 +147,7 @@ public:
 				n->prefix = pfx_of(k, ll);
 				n->depth = ll;
 				n->parent = p;
-				n->mask.store(uint16_t(1) << idx_of(k, ll), std::memory_order_relaxed);
-
-				auto entry = new (n->entries[idx_of(k, ll)].buffer) T{std::forward<Args>(args)...};
+				n->mask.store(0, std::memory_order_relaxed);
 
 				if(p) {
 					auto cp = static_cast<link_node *>(p);
@@ -143,7 +155,7 @@ public:
 				}else{
 					_root.store(n, std::memory_order_release);
 				}
-				return {entry, true};
+				return n;
 			}
 
 			// Second case: We insert a new inner node and a last-level node.
@@ -156,9 +168,7 @@ public:
 				n->prefix = pfx_of(k, ll);
 				n->depth = ll;
 				n->parent = r;
-				n->mask.store(uint16_t(1) << idx_of(k, ll), std::memory_order_relaxed);
-
-				auto entry = new (n->entries[idx_of(k, ll)].buffer) T{std::forward<Args>(args)...};
+				n->mask.store(0, std::memory_order_relaxed);
 
 				s->parent = r;
 
@@ -186,22 +196,14 @@ public:
 				}else{
 					_root.store(r, std::memory_order_release);
 				}
-				return {entry, true};
+				return n;
 			}
 
-			// Third case: We directly insert into a last-level node.
+			// Third case: The last-level node exists already.
 			auto idx = idx_of(k, s->depth);
 			if(s->depth == ll) {
 //				std::cout << "Case 3" << std::endl;
-				auto cs = static_cast<entry_node *>(s);
-				auto mask = cs->mask.load(std::memory_order_acquire);
-				if(mask & (uint16_t(1) << idx))
-					return {std::launder(reinterpret_cast<T *>(cs->entries[idx].buffer)), false};
-
-				auto entry = new (cs->entries[idx].buffer) T{std::forward<Args>(args)...};
-
-				cs->mask.store(mask | (uint16_t(1) << idx), std::memory_order_release);
-				return {entry, true};
+				return static_cast<entry_node *>(s);
 			}else{
 				auto cs = static_cast<link_node *>(s);
 				p = cs;
@@ -210,13 +212,21 @@ public:
 		}
 	}
 
+	// Returns the entry for k in the last-level node n. The entry is constructed if it does not exist yet.
 	template<typename... Args>
-	T *insert(uint64_t k, Args &&... args) {
-		auto ins = find_or_insert(k, std::forward<Args>(args)...);
-		FRG_ASSERT(ins.template get<1>());
-		return ins.template get<0>();
+	tuple<T *, bool> emplace_entry_(entry_node *n, uint64_t k, Args &&... args) {
+		auto idx = idx_of(k, ll);
+		auto mask = n->mask.load(std::memory_order_acquire);
+		if(mask & (uint16_t(1) << idx))
+			return {std::launder(reinterpret_cast<T *>(n->entries[idx].buffer)), false};
+
+		auto entry = new (n->entries[idx].buffer) T{std::forward<Args>(args)...};
+
+		n->mask.store(mask | (uint16_t(1) << idx), std::memory_order_release);
+		return {entry, true};
 	}
 
+public:
 	void erase(uint64_t k) {
 		auto n = _root.load(std::memory_order_acquire);
 		while(true) {
