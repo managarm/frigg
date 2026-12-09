@@ -293,3 +293,44 @@ TEST(rcu_radixtree, magazine_frees_unused_nodes) {
 	}
 	EXPECT_EQ(counting_allocator::live, 0);
 }
+
+TEST(rcu_radixtree, ensure_leaf) {
+	tree_type tree;
+	tree_type::magazine magazine;
+
+	EXPECT_FALSE(tree.has_leaf(0x100));
+	EXPECT_FALSE(tree.ensure_leaf(magazine, 0x100));
+	EXPECT_FALSE(tree.has_leaf(0x100));
+
+	magazine.refill();
+	EXPECT_TRUE(tree.ensure_leaf(magazine, 0x100));
+	EXPECT_EQ(magazine.num_leaves(), 0u);
+
+	// Ensuring the leaf does not insert an entry but covers all keys of the last-level node.
+	EXPECT_EQ(tree.find(0x100), nullptr);
+	EXPECT_TRUE(tree.begin() == tree.end());
+	EXPECT_TRUE(tree.has_leaf(0x100));
+	EXPECT_TRUE(tree.has_leaf(0x10F));
+	EXPECT_FALSE(tree.has_leaf(0x110));
+	EXPECT_FALSE(tree.has_leaf(0xFF));
+
+	// Keys with a leaf are inserted without nodes, even after they were erased.
+	ASSERT_NE(tree.insert(magazine, 0x100, 1), nullptr);
+	ASSERT_NE(tree.insert(magazine, 0x10F, 2), nullptr);
+	tree.erase(0x100);
+	tree.erase(0x10F);
+	EXPECT_TRUE(tree.has_leaf(0x100));
+	EXPECT_TRUE(tree.ensure_leaf(magazine, 0x100));
+	ASSERT_NE(tree.insert(magazine, 0x100, 3), nullptr);
+	EXPECT_EQ(*tree.find(0x100), 3);
+
+	// A key outside of the last-level node needs an inner node as well.
+	EXPECT_FALSE(tree.ensure_leaf(magazine, 0x110));
+	magazine.refill();
+	EXPECT_EQ(magazine.num_leaves(), 1u);
+	EXPECT_EQ(magazine.num_inner(), 1u);
+	EXPECT_TRUE(tree.ensure_leaf(magazine, 0x110));
+	EXPECT_TRUE(tree.has_leaf(0x110));
+	EXPECT_TRUE(tree.has_leaf(0x100));
+	EXPECT_EQ(*tree.find(0x100), 3);
+}

@@ -178,7 +178,7 @@ public:
 					}
 				}
 
-				// When this link_node is a leaf, delete it.
+				// When this link_node has no children left, delete it.
 				if(!tn) {
 					tn = cn->parent;
 					cn->retire({_allocator});
@@ -249,6 +249,30 @@ public:
 			return nullptr;
 		FRG_ASSERT(ins->template get<1>());
 		return ins->template get<0>();
+	}
+
+	// Makes sure that the leaf (last-level node) covering k exists, so insertions of k do not need nodes.
+	// This remains true until the tree is destroyed since last-level nodes are never removed.
+	// Returns false (leaving the tree unchanged) if the magazine lacks nodes; see magazine::refill().
+	bool ensure_leaf(magazine &m, uint64_t k) {
+		return realize_leaf_(m, k);
+	}
+
+	// Returns true if the leaf covering k exists, i.e., insertions of k do not need nodes.
+	// Like find(), this is RCU-safe.
+	bool has_leaf(uint64_t k) {
+		auto n = _root.load(std::memory_order_acquire);
+		while(true) {
+			if(!n)
+				return false;
+			if(pfx_of(k, n->depth) != n->prefix)
+				return false;
+			if(n->depth == ll)
+				return true;
+
+			auto cn = static_cast<link_node *>(n);
+			n = cn->links[idx_of(k, n->depth)].load(std::memory_order_acquire);
+		}
 	}
 
 private:
